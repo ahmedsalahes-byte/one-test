@@ -1,0 +1,144 @@
+name: one
+on:
+  workflow_dispatch:
+    inputs:
+      job:      { required: true }
+      url:      { required: true }
+      title:    { required: true }
+      enc:      { required: true, default: 'ctr' }
+      key:      { required: true }
+      quals:    { required: true, default: '1080,720,480' }
+      segs:     { required: true, default: '3' }
+      bot:      { required: true }
+      chat:     { required: true }
+      crf:      { required: true, default: '21' }
+      sink:     { required: false, default: '' }
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      dur: ${{ steps.m.outputs.dur }}
+      quals: ${{ steps.m.outputs.quals }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: ffmpeg
+        run: |
+          ok() { ffmpeg -nostdin -loglevel error -f lavfi -i testsrc=d=1:s=320x240 -c:v libx264 -preset veryfast -f null - 2>/dev/null; }
+          for U in https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz; do
+            rm -rf /tmp/ff /tmp/ff.tar.xz; mkdir -p /tmp/ff
+            curl -sfL --retry 5 --retry-all-errors -o /tmp/ff.tar.xz "$U" || continue
+            tar -xJf /tmp/ff.tar.xz -C /tmp/ff --strip-components=1 || continue
+            f=/tmp/ff/bin/ffmpeg; [ -x $f ] || f=/tmp/ff/ffmpeg
+            p=/tmp/ff/bin/ffprobe; [ -x $p ] || p=/tmp/ff/ffprobe
+            sudo install -m755 $f /usr/local/bin/ffmpeg; sudo install -m755 $p /usr/local/bin/ffprobe
+            hash -r; if ok; then echo "ffmpeg ok"; exit 0; fi
+          done
+          exit 1
+      - id: m
+        env:
+          URL: ${{ github.event.inputs.url }}
+          QUALS: ${{ github.event.inputs.quals }}
+          BUDGET: ${{ github.event.inputs.segs }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os, subprocess
+          url = os.environ["URL"]; budget = int(os.environ.get("BUDGET") or "1")
+          dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", url],
+                               capture_output=True, text=True, check=True).stdout.strip()
+          qs = [q for q in os.environ["QUALS"].split(",") if q]
+          # one number: how many machines this token may use at once. Split it over the qualities
+          # by height so the heavy ones get more pieces; every quality gets at least one.
+          budget = max(budget, len(qs)); w = [int(q) for q in qs]; tot = sum(w)
+          n = [max(1, budget * x // tot) for x in w]
+          rem = sorted(range(len(qs)), key=lambda i: -(budget * w[i] % tot))
+          k = 0
+          while sum(n) < budget: n[rem[k % len(qs)]] += 1; k += 1
+          print("dur=" + dur)
+          print("quals=" + ",".join(qs))
+          print("matrix=" + json.dumps({"include": [{"q": q, "s": i, "n": n[j]} for j, q in enumerate(qs) for i in range(n[j])]}))
+          PY
+  encode:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: ffmpeg
+        run: |
+          ok() { ffmpeg -nostdin -loglevel error -f lavfi -i testsrc=d=1:s=320x240 -c:v libx264 -preset veryfast -f null - 2>/dev/null; }
+          for U in https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz; do
+            rm -rf /tmp/ff /tmp/ff.tar.xz; mkdir -p /tmp/ff
+            curl -sfL --retry 5 --retry-all-errors -o /tmp/ff.tar.xz "$U" || continue
+            tar -xJf /tmp/ff.tar.xz -C /tmp/ff --strip-components=1 || continue
+            f=/tmp/ff/bin/ffmpeg; [ -x $f ] || f=/tmp/ff/ffmpeg
+            p=/tmp/ff/bin/ffprobe; [ -x $p ] || p=/tmp/ff/ffprobe
+            sudo install -m755 $f /usr/local/bin/ffmpeg; sudo install -m755 $p /usr/local/bin/ffprobe
+            hash -r; if ok; then echo "ffmpeg ok"; exit 0; fi
+          done
+          exit 1
+      - run: |
+          python3 worker.py
+          mv seg.mp4 seg-${{ matrix.q }}-${{ matrix.s }}.mp4
+        env:
+          URL: ${{ github.event.inputs.url }}
+          QUAL: ${{ matrix.q }}
+          SEG: ${{ matrix.s }}
+          SEGS: ${{ matrix.n }}
+          DUR: ${{ needs.plan.outputs.dur }}
+          CRF: ${{ github.event.inputs.crf }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r-${{ matrix.q }}-${{ matrix.s }}
+          path: seg-${{ matrix.q }}-${{ matrix.s }}.mp4
+          retention-days: 1
+  join:
+    needs: [plan, encode]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        q: ${{ fromJSON(format('[{0}]', needs.plan.outputs.quals)) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: segs
+          pattern: r-${{ matrix.q }}-*
+          merge-multiple: true
+      - name: ffmpeg
+        run: |
+          ok() { ffmpeg -nostdin -loglevel error -f lavfi -i testsrc=d=1:s=320x240 -c:v libx264 -preset veryfast -f null - 2>/dev/null; }
+          for U in https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz; do
+            rm -rf /tmp/ff /tmp/ff.tar.xz; mkdir -p /tmp/ff
+            curl -sfL --retry 5 --retry-all-errors -o /tmp/ff.tar.xz "$U" || continue
+            tar -xJf /tmp/ff.tar.xz -C /tmp/ff --strip-components=1 || continue
+            f=/tmp/ff/bin/ffmpeg; [ -x $f ] || f=/tmp/ff/ffmpeg
+            p=/tmp/ff/bin/ffprobe; [ -x $p ] || p=/tmp/ff/ffprobe
+            sudo install -m755 $f /usr/local/bin/ffmpeg; sudo install -m755 $p /usr/local/bin/ffprobe
+            hash -r; if ok; then echo "ffmpeg ok"; exit 0; fi
+          done
+          exit 1
+      - run: python3 join.py
+        env:
+          JOB: ${{ github.event.inputs.job }}
+          TITLE: ${{ github.event.inputs.title }}
+          ENC: ${{ github.event.inputs.enc }}
+          KEY: ${{ github.event.inputs.key }}
+          QUAL: ${{ matrix.q }}
+          TG_BOT: ${{ github.event.inputs.bot }}
+          TG_CHAT: ${{ github.event.inputs.chat }}
+          SINK: ${{ github.event.inputs.sink }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: res-${{ matrix.q }}
+          path: out/*.json
+          retention-days: 1
