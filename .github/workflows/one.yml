@@ -22,6 +22,7 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
       dur: ${{ steps.m.outputs.dur }}
       quals: ${{ steps.m.outputs.quals }}
+      jmatrix: ${{ steps.m.outputs.jmatrix }}
     steps:
       - uses: actions/checkout@v4
       - name: ffmpeg
@@ -42,6 +43,7 @@ jobs:
           URL: ${{ github.event.inputs.url }}
           QUALS: ${{ github.event.inputs.quals }}
           BUDGET: ${{ github.event.inputs.segs }}
+          BOTS: ${{ github.event.inputs.bot }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'PY'
           import json, os, subprocess
@@ -59,6 +61,10 @@ jobs:
           print("dur=" + dur)
           print("quals=" + ",".join(qs))
           print("matrix=" + json.dumps({"include": [{"q": q, "s": i, "n": n[j]} for j, q in enumerate(qs) for i in range(n[j])]}))
+          import re
+          bots = [b for b in re.split(r"[,\s]+", os.environ.get("BOTS") or "") if b]
+          nb = max(1, len(bots))
+          print("jmatrix=" + json.dumps({"include": [{"q": q, "b": i % nb} for i, q in enumerate(qs)]}))
           PY
   encode:
     needs: plan
@@ -105,8 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 20
-      matrix:
-        q: ${{ fromJSON(format('[{0}]', needs.plan.outputs.quals)) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.jmatrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -135,6 +140,8 @@ jobs:
           KEY: ${{ github.event.inputs.key }}
           QUAL: ${{ matrix.q }}
           TG_BOT: ${{ github.event.inputs.bot }}
+          TG_BOTS: ${{ github.event.inputs.bot }}
+          BI: ${{ matrix.b }}
           TG_CHAT: ${{ github.event.inputs.chat }}
           SINK: ${{ github.event.inputs.sink }}
       - uses: actions/upload-artifact@v4
