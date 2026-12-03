@@ -1,7 +1,12 @@
 import hashlib, json, os, subprocess, sys, time
 
 JOB = os.environ["JOB"]; TITLE = os.environ["TITLE"]; KEY = bytes.fromhex(os.environ["KEY"])
-QUAL = int(os.environ["QUAL"]); BOT = os.environ["TG_BOT"]; CHAT = os.environ["TG_CHAT"]
+QUAL = int(os.environ["QUAL"]); CHAT = os.environ["TG_CHAT"]
+import re
+BOTS = [b for b in re.split(r"[,\s]+", os.environ.get("TG_BOTS") or os.environ.get("TG_BOT") or "") if b]
+BI = int(os.environ.get("BI") or 0)
+BOT = BOTS[BI % len(BOTS)] if BOTS else ""
+print("upload bot %d of %d" % ((BI % len(BOTS)) + 1 if BOTS else 0, len(BOTS)))
 ENC = os.environ.get("ENC", "ctr"); PART = 18 * 1024 * 1024
 
 segs = sorted([f for f in os.listdir("segs") if f.endswith(".mp4")])
